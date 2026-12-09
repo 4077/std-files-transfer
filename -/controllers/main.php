@@ -2,55 +2,76 @@
 
 class Main extends \Controller
 {
-    private $sourceEnv;
+    private $sourceEnvName;
 
-    private $targetEnv;
+    private $targetEnvName;
+
+    private $sourceEnvFullName;
+
+    private $targetEnvFullName;
+
+    private $sourceEnvConfig;
+
+    private $targetEnvConfig;
+
+    private $log;
 
     public function __create()
     {
+        $this->log = \std\log('std/files_transfer');
+
         if ($direction = $this->data('direction')) {
             if ($envs = $this->parseDirection($direction)) {
-                list($sourceEnv, $targetEnv) = $envs;
-
-                $this->sourceEnv = $sourceEnv;
-                $this->targetEnv = $targetEnv;
+                [$this->sourceEnvName, $this->targetEnvName] = $envs;
             }
         } else {
-            $sourceEnvName = $this->data('source'); // todo [app:]env
-            $targetEnvName = $this->data('target'); // todo [app:]env
+            $this->sourceEnvName = trim((string)$this->data('source'));
+            $this->targetEnvName = trim((string)$this->data('target'));
+        }
 
-            if ($sourceEnv = \ewma\apps\models\Env::where('app_id', 0)->where('name', $sourceEnvName)->first()) {
-                $this->sourceEnv = $sourceEnv;
-            }
+        $errors = [];
 
-            if ($targetEnv = \ewma\apps\models\Env::where('app_id', 0)->where('name', $targetEnvName)->first()) {
-                $this->targetEnv = $targetEnv;
+        if (!$this->sourceEnvName) {
+            $errors[] = 'source not defined';
+        } else {
+            $this->sourceEnvFullName = app()->getEnvFullName($this->sourceEnvName);
+            $this->sourceEnvConfig = app()->getEnvConfig($this->sourceEnvName);
+        }
+
+        if (!$this->targetEnvName) {
+            $errors[] = 'target not defined';
+        } else {
+            $this->targetEnvFullName = app()->getEnvFullName($this->targetEnvName);
+            $this->targetEnvConfig = app()->getEnvConfig($this->targetEnvName);
+        }
+
+        if (!$errors) {
+            if ($this->sourceEnvFullName == $this->targetEnvFullName) {
+                $errors[] = 'source and target are same';
             }
         }
 
-        if (null === $this->sourceEnv) {
-            $this->lock('not defined source');
-        }
+        if ($errors) {
+            $errorLines = [];
 
-        if (null === $this->targetEnv) {
-            $this->lock('not defined target');
+            foreach ($errors as $n => $error) {
+                $errorLines[] = ($n > 0 ? str_repeat(' ', 32) : '') . $error;
+            }
+
+            $this->log->row('\1;error:\; ' . implode("\n", $errorLines) . '\239;');
+
+            $this->lock($error);
         }
     }
 
     private function parseDirection($direction)
     {
-        $exploded = explode('2', $direction);
+        $direction = preg_replace('/\s+/', ' ', trim($direction));
+
+        $exploded = explode(' ', $direction);
 
         if (count($exploded) == 2) {
-            $sourceEnvShortName = $exploded[0];
-            $targetEnvShortName = $exploded[1];
-
-            $sourceEnv = \ewma\apps\models\Env::where('app_id', 0)->where('short_name', $sourceEnvShortName)->first();
-            $targetEnv = \ewma\apps\models\Env::where('app_id', 0)->where('short_name', $targetEnvShortName)->first();
-
-            if ($sourceEnv && $targetEnv) {
-                return [$sourceEnv, $targetEnv];
-            }
+            return $exploded;
         }
     }
 
@@ -58,51 +79,35 @@ class Main extends \Controller
     {
         start_time($this->_nodeId());
 
-        $sourceEnv = $this->sourceEnv;
-        $targetEnv = $this->targetEnv;
+        $sourceEnvFullName = $this->sourceEnvFullName;
+        $targetEnvFullName = $this->targetEnvFullName;
+
+        $currentEnvFullName = app()->getEnvFullName();
 
         $paths = l2a($this->data('paths'));
         diff($paths, '');
 
-        $sourceRemote = remote($sourceEnv->name);
-        $targetRemote = remote($targetEnv->name);
+        if (count($paths)) {
+            $this->log->sep(2);
+            $this->log->row('\39;' . $sourceEnvFullName . ' \197;' . $targetEnvFullName . '\;');
 
-        if ($sourceRemote && $targetRemote && count($paths)) {
-            $this->log($sourceEnv->name . ' -> ' . $targetEnv->name . ': ' . a2l($paths));
+            $sourceIsRemote = $sourceEnvFullName != $currentEnvFullName;
+            $targetIsRemote = $targetEnvFullName != $currentEnvFullName;
 
-            //
+            $sourceHost = ap($this->sourceEnvConfig, 'env/host');
+            $targetHost = ap($this->targetEnvConfig, 'env/host');
 
-            $currentEnv = \ewma\apps\models\Env::where('app_id', 0)->where('name', $this->_env())->first();
-            $currentServer = $currentEnv->server;
+            $sameHost = $sourceHost == $targetHost;
 
-            $sourceServer = $sourceEnv->server;
-            $targetServer = $targetEnv->server;
-
-            $errors = [];
-
-            $sourcePathPrefix = '';
-            $targetPathPrefix = '';
-
-            if (!$sourceAppRoot = $this->getAppRoot($sourceRemote)) {
-                $errors[] = 'has not source app root';
-            }
-
-            if (!$targetAppRoot = $this->getAppRoot($targetRemote)) {
-                $errors[] = 'has not target app root';
-            }
-
-            $sourceIsRemote = $sourceServer != $currentServer;
-            $targetIsRemote = $targetServer != $currentServer;
-
-            if ($sourceServer == $targetServer) {
-                if ($sourceIsRemote) { // R-R
+            if ($sourceIsRemote && $targetIsRemote) { // R1-R2
+                if ($sameHost) {
                     $pattern = 'ssh {source_ssh} rsync -r {source_path} {target_path}';
-                } else { // L-L
-                    $pattern = 'rsync -r {source_path} {target_path}';
+                } else {
+                    $pattern = 'ssh {source_ssh} rsync -rz {source_path} {target_ssh}:{target_path}';
                 }
             } else {
-                if ($sourceIsRemote && $targetIsRemote) { // R1-R2
-                    $pattern = 'ssh {source_ssh} rsync -rz {source_path} {target_ssh}:{target_path}';
+                if ($sameHost) {
+                    $pattern = 'rsync -r {source_path} {target_path}';
                 } else {
                     if ($sourceIsRemote) { // R-L
                         $pattern = 'rsync -rz {source_ssh}:{source_path} {target_path}';
@@ -112,52 +117,72 @@ class Main extends \Controller
                 }
             }
 
-            $sourceSsh = '';
-            if (false !== strpos($pattern, '{source_ssh}')) {
-                if (!$sourceSsh = ewmas()->getSshConnectionString($sourceServer)) {
-                    $errors[] = 'has not ssh connection to source server';
-                }
-            }
+            $sourceRoot = $this->getRoot($this->sourceEnvConfig, $sourceIsRemote);
+            $targetRoot = $this->getRoot($this->targetEnvConfig, $targetIsRemote);
 
-            $targetSsh = '';
-            if (false !== strpos($pattern, '{target_ssh}')) {
-                if (!$targetSsh = ewmas()->getSshConnectionString($targetServer)) {
-                    $errors[] = 'has not ssh connection to source server';
-                }
-            }
+            $sourceSsh = $this->getSsh($this->sourceEnvConfig);
+            $targetSsh = $this->getSsh($this->targetEnvConfig);
 
-            if (!$errors) {
-                foreach ($paths as $path) {
-                    $sourceAbsPath = '/' . path($sourceAppRoot, $path);
-                    $targetAbsPath = '/' . path($targetAppRoot, path_slice($path, 0, -1));
+            foreach ($paths as $path) {
+                $sourcePath = '/' . path($sourceRoot, $path);
+                $targetPath = '/' . path($targetRoot, path_slice($path, 0, -1)) . '/';
 
-                    $command = strtr($pattern, [
-                        '{source_ssh}'  => $sourceSsh,
-                        '{target_ssh}'  => $targetSsh,
-                        '{source_path}' => $sourceAbsPath,
-                        '{target_path}' => $targetAbsPath
-                    ]);
+                $command = strtr($pattern, [
+                    '{source_ssh}'  => $sourceSsh,
+                    '{target_ssh}'  => $targetSsh,
+                    '{source_path}' => $sourcePath,
+                    '{target_path}' => $targetPath,
+                ]);
 
-                    if ($command) {
-                        $this->log($command);
-                        exec($command, $result);
+                if ($command) {
+                    $this->log->row('\239;' . str_replace($path, '\227;' . $path . '\239;', $command));
+
+                    $process = proc_open($command, [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+
+                    if (is_resource($process)) {
+                        $errorLines = [];
+
+                        while ($line = fgets($pipes[2])) {
+                            if ($errorLines) {
+                                $line = str_repeat(' ', 32) . $line;
+                            }
+
+                            $errorLines[] = $line;
+                        }
+
+                        if ($errorLines) {
+                            $this->log->row('\1;error:\; ' . implode($errorLines) . '\239;');
+                        }
+
+                        proc_close($process);
                     }
                 }
             }
 
             return [
-                'errors'   => $errors,
-                'source'   => $sourceEnv,
-                'target'   => $targetEnv,
+                'source'   => $sourceEnvFullName,
+                'target'   => $targetEnvFullName,
                 'command'  => $command,
                 'duration' => end_time($this->_nodeId(), true),
-                'result'   => $result
             ];
         }
     }
 
-    private function getAppRoot(\ewma\remoteCall\Remote $remote)
+    private function getSsh($config)
     {
-        return $remote->call('\std\filesTransfer~remote:getAppRoot');
+        return ap($config, 'env/user') . '@' . ap($config, 'env/host');
+    }
+
+    private function getRoot($config, $isRemote)
+    {
+        if ($isRemote) {
+            return ap($config, 'app/root');
+        } else {
+            if (ap($config, 'docker/use')) {
+                return ap($config, 'docker/services/php/root');
+            } else {
+                return ap($config, 'app/root');
+            }
+        }
     }
 }
