@@ -2,6 +2,7 @@
     "name": "fed/std-files-transfer",
     "type": "ewma-module",
     "description": "files transporter",
+    "version": "0.1.0",
     "authors": [
         {
             "name": "fed",
