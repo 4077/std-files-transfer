@@ -112,7 +112,7 @@ class Main extends \Controller
                     if ($sourceIsRemote) { // R-L
                         $pattern = 'rsync -rz {source_ssh}:{source_path} {target_path}';
                     } else { // L-R
-                        $pattern = 'rsync -rz {source_path} {target_ssh}:{target_path}';
+                        $pattern = 'rsync -rz --mkpath {source_path} {target_ssh}:{target_path}';
                     }
                 }
             }
